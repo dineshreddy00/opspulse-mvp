@@ -24,3 +24,6 @@ A lightweight, self-hosted **Dead Man's Switch** monitoring tool for cron jobs, 
 - `GET|POST /ping/<job_id>` — Send a heartbeat ping
 - `GET /monitors` — List all monitors (JSON)
 - `DELETE /monitors/<job_id>` — Delete a monitor
+
+## Updating and Testing Monitors
+Use the dashboard Edit / Test Webhook buttons, or call POST /edit/<job_id> and GET /test-webhook/<job_id>.
