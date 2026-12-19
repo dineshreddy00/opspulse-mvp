@@ -49,7 +49,7 @@ setInterval(() => {
 <td><span class="badge {{ m.status }}">{{ m.status }}</span></td>
 <td class="muted">{{ m.interval_seconds }}s / {{ m.grace_seconds }}s</td>
 <td class="muted">{{ m.last_ping or "Never" }}</td>
-<td><a class="ping" href="/ping/{{ m.id }}">Ping Now</a>
+<td><a class="ping" href="/ping/{{ m.id }}">Ping Now</a> <a href="/test-webhook/{{ m.id }}">Test Webhook</a>
 <a href="/delete/{{ m.id }}" onclick="return confirm('Delete {{ m.name }}?')"><button class="del" type="button">Delete</button></a></td></tr>{% endfor %}
 </tbody></table></div></body></html>"""
 
@@ -106,6 +106,38 @@ def create_ui():
         with sqlite3.connect(DB_FILE) as conn:
             conn.execute("INSERT INTO monitors (id, name, interval_seconds, grace_seconds, last_ping, status, webhook_url) VALUES (?, ?, ?, ?, NULL, 'NEW', ?)",
                 (str(uuid.uuid4())[:8], name, int(request.form.get("interval") or 300), int(request.form.get("grace") or 60), request.form.get("webhook_url", "").strip() or None))
+    return redirect("/")
+
+
+@app.route("/test-webhook/<job_id>", methods=["GET", "POST"])
+def test_webhook(job_id):
+    with sqlite3.connect(DB_FILE) as conn:
+        conn.row_factory = sqlite3.Row
+        row = conn.execute("SELECT name, webhook_url FROM monitors WHERE id = ?", (job_id,)).fetchone()
+    if not row:
+        return jsonify({"error": "Monitor not found"}), 404
+    if not row["webhook_url"]:
+        return jsonify({"error": "No webhook_url configured for this monitor"}), 400
+    send_webhook(row["webhook_url"], row["name"], job_id, "TEST")
+    return jsonify({"id": job_id, "status": "test_webhook_sent", "webhook_url": row["webhook_url"]})
+
+@app.route("/edit/<job_id>", methods=["POST"])
+def edit_monitor(job_id):
+    data = request.get_json(silent=True) or request.form
+    with sqlite3.connect(DB_FILE) as conn:
+        conn.row_factory = sqlite3.Row
+        row = conn.execute("SELECT * FROM monitors WHERE id = ?", (job_id,)).fetchone()
+        if not row:
+            return jsonify({"error": "Monitor not found"}), 404
+        interval = int(data.get("interval_seconds", data.get("interval", row["interval_seconds"])))
+        grace = int(data.get("grace_seconds", data.get("grace", row["grace_seconds"])))
+        webhook_url = data.get("webhook_url", row["webhook_url"]) or None
+        conn.execute(
+            "UPDATE monitors SET interval_seconds = ?, grace_seconds = ?, webhook_url = ? WHERE id = ?",
+            (interval, grace, webhook_url, job_id)
+        )
+    if request.is_json:
+        return jsonify({"id": job_id, "interval_seconds": interval, "grace_seconds": grace, "webhook_url": webhook_url})
     return redirect("/")
 
 @app.route("/delete/<job_id>")
