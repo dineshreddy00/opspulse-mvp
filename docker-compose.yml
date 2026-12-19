@@ -1,12 +1,9 @@
 services:
   opspulse:
     build: .
-    container_name: opspulse
+    container_name: opspulse-app
     ports:
       - "5000:5000"
     volumes:
       - ./data:/app/data
-    environment:
-      - DB_PATH=/app/data/opspulse.db
-      - WEBHOOK_URL=${WEBHOOK_URL:-}
     restart: unless-stopped

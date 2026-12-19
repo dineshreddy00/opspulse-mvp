@@ -1,213 +1,155 @@
+import json
 import sqlite3
-import uuid
 import threading
 import time
-import os
-import json
 import urllib.request
-from datetime import datetime, timedelta, timezone
-from flask import Flask, jsonify, request, render_template_string
+import uuid
+from datetime import datetime, timezone
+from flask import Flask, jsonify, render_template_string, request, redirect
 
 app = Flask(__name__)
-DB_PATH = os.environ.get("DB_PATH", "data/opspulse.db")
-WEBHOOK_URL = os.environ.get("WEBHOOK_URL", "").strip()
+DB_FILE = "data/opspulse.db"
 
-DASHBOARD_HTML = """
-<!doctype html>
-<html>
-<head>
-  <title>OpsPulse Monitor</title>
-  <meta http-equiv="refresh" content="10">
-  <style>
-    body { font-family: system-ui, sans-serif; background: #0f172a; color: #f8fafc; max-width: 820px; margin: 40px auto; padding: 0 20px; }
-    h1 { margin-bottom: 4px; }
-    p.sub { color: #94a3b8; margin-top: 0; }
-    form { background: #1e293b; padding: 16px; border-radius: 8px; display: flex; gap: 10px; margin-bottom: 24px; flex-wrap: wrap; }
-    input, button { padding: 8px 12px; border-radius: 6px; border: 1px solid #334155; background: #0f172a; color: #f8fafc; }
-    button { background: #3b82f6; border: none; cursor: pointer; font-weight: 600; }
-    button.del { background: #ef4444; }
-    button.ping { background: #10b981; }
-    table { width: 100%; border-collapse: collapse; background: #1e293b; border-radius: 8px; overflow: hidden; }
-    th, td { padding: 12px; text-align: left; border-bottom: 1px solid #334155; }
-    .badge { padding: 4px 8px; border-radius: 4px; font-weight: bold; font-size: 12px; }
-    .UP { background: #065f46; color: #6ee7b7; }
-    .DOWN { background: #7f1d1d; color: #fca5a5; }
-    .NEW { background: #334155; color: #cbd5e1; }
-  </style>
-</head>
-<body>
-  <h1>OpsPulse</h1>
-  <p class="sub">Zero-trust Dead Man's Switch monitor (auto-refreshes every 10s)</p>
+HTML = """<!doctype html>
+<html><head><meta charset="utf-8">
+<title>OpsPulse</title>
+<style>
+body{font-family:system-ui,sans-serif;background:#0f172a;color:#e2e8f0;margin:0;padding:2rem}
+.container{max-width:960px;margin:0 auto}
+form{display:flex;flex-wrap:wrap;gap:.5rem;margin-bottom:1.5rem}
+input{flex:1;min-width:160px;padding:.6rem;border-radius:6px;border:1px solid #334155;background:#1e293b;color:#fff}
+button{padding:.6rem 1.2rem;border:none;border-radius:6px;background:#3b82f6;color:#fff;font-weight:600;cursor:pointer}
+button.del{background:#ef4444;padding:.3rem .65rem;font-size:.8rem;margin-left:.5rem}
+table{width:100%;border-collapse:collapse;background:#1e293b;border-radius:8px;overflow:hidden}
+th,td{padding:.8rem 1rem;text-align:left;border-bottom:1px solid #334155}
+th{background:#0f172a;font-size:.8rem;text-transform:uppercase;color:#94a3b8}
+.badge{padding:.2rem .6rem;border-radius:999px;font-size:.75rem;font-weight:700}
+.UP{background:#065f46;color:#6ee7b7}.DOWN{background:#7f1d1d;color:#fca5a5}.NEW{background:#1e3a8a;color:#93c5fd}
+a.ping{color:#38bdf8;text-decoration:none;font-weight:600}.muted{color:#94a3b8;font-size:.85rem}
+</style></head><body><div class="container"><h1>OpsPulse</h1>
+<p class="muted">Last updated: <span id="lu">--:--:--</span> | Next refresh in <span id="cd">10</span>s</p>
+<script>
+document.getElementById("lu").textContent = new Date().toLocaleTimeString();
+let t = 10;
+setInterval(() => {
+  t -= 1;
+  document.getElementById("cd").textContent = Math.max(t, 0);
+  if (document.activeElement.tagName === 'INPUT') return;
+  if (t <= 0) location.reload();
+}, 1000);
+</script>
+<form method="post" action="/create-ui">
+<input type="text" name="name" placeholder="Monitor name" required>
+<input type="number" name="interval" value="300" min="5" placeholder="Interval (s)">
+<input type="number" name="grace" value="60" min="0" placeholder="Grace (s)">
+<input type="url" name="webhook_url" placeholder="Webhook URL (optional)">
+<button type="submit">Create Monitor</button></form>
+<table><thead><tr><th>Name</th><th>ID</th><th>Status</th><th>Int/Grace</th><th>Last Ping</th><th>Action</th></tr></thead><tbody>
+{% for m in monitors %}<tr><td>{{ m.name }}</td><td><code>{{ m.id }}</code></td>
+<td><span class="badge {{ m.status }}">{{ m.status }}</span></td>
+<td class="muted">{{ m.interval_seconds }}s / {{ m.grace_seconds }}s</td>
+<td class="muted">{{ m.last_ping or "Never" }}</td>
+<td><a class="ping" href="/ping/{{ m.id }}">Ping Now</a>
+<a href="/delete/{{ m.id }}" onclick="return confirm('Delete {{ m.name }}?')"><button class="del" type="button">Delete</button></a></td></tr>{% endfor %}
+</tbody></table></div></body></html>"""
 
-  <form onsubmit="createMonitor(event)">
-    <input id="name" placeholder="Job name (e.g. nightly-backup)" required>
-    <input id="interval" type="number" value="60" min="5" placeholder="Interval (s)" style="width:110px">
-    <input id="grace" type="number" value="15" min="5" placeholder="Grace (s)" style="width:100px">
-    <button type="submit">+ Add Monitor</button>
-  </form>
+def init_db():
+    with sqlite3.connect(DB_FILE) as conn:
+        conn.execute("""CREATE TABLE IF NOT EXISTS monitors (
+            id TEXT PRIMARY KEY, name TEXT NOT NULL,
+            interval_seconds INTEGER DEFAULT 300, grace_seconds INTEGER DEFAULT 60,
+            last_ping TEXT, status TEXT DEFAULT 'NEW', webhook_url TEXT)""")
+        cols = [r[1] for r in conn.execute("PRAGMA table_info(monitors)").fetchall()]
+        if "webhook_url" not in cols:
+            conn.execute("ALTER TABLE monitors ADD COLUMN webhook_url TEXT")
 
-  <table>
-    <thead>
-      <tr><th>Name</th><th>ID</th><th>Status</th><th>Last Ping (UTC)</th><th>Actions</th></tr>
-    </thead>
-    <tbody>
-      {% for m in monitors %}
-      <tr>
-        <td>{{ m.name }}</td>
-        <td><code>{{ m.id }}</code></td>
-        <td><span class="badge {{ m.status }}">{{ m.status }}</span></td>
-        <td>{{ m.last_ping or 'Never' }}</td>
-        <td>
-          <button class="ping" onclick="fetch('/ping/{{ m.id }}').then(()=>location.reload())">Ping</button>
-          <button class="del" onclick="fetch('/monitors/{{ m.id }}', {method:'DELETE'}).then(()=>location.reload())">Delete</button>
-        </td>
-      </tr>
-      {% else %}
-      <tr><td colspan="5" style="text-align:center;color:#94a3b8;">No monitors yet. Add one above!</td></tr>
-      {% endfor %}
-    </tbody>
-  </table>
-
-  <script>
-    function createMonitor(e) {
-      e.preventDefault();
-      const name = encodeURIComponent(document.getElementById('name').value);
-      const interval = document.getElementById('interval').value;
-      const grace = document.getElementById('grace').value;
-      fetch(`/create/${name}?interval=${interval}&grace=${grace}`, {method: 'POST'})
-        .then(() => location.reload());
-    }
-  </script>
-</body>
-</html>
-"""
-
-def send_alert(message):
-    print(message)
-    if not WEBHOOK_URL:
+def send_webhook(url, name, mid, status):
+    if not url:
         return
-    # Works for Discord ("content") and generic JSON webhooks ("text")
-    payload = json.dumps({"content": message, "text": message}).encode("utf-8")
-    req = urllib.request.Request(
-        WEBHOOK_URL,
-        data=payload,
-        headers={"Content-Type": "application/json", "User-Agent": "OpsPulse/1.0"},
-        method="POST",
-    )
+    msg = f"ALERT: '{name}' ({mid}) is DOWN!" if status == "DOWN" else f"RECOVERY: '{name}' ({mid}) is back UP!"
+    data = json.dumps({"content": msg, "text": msg, "monitor_id": mid, "status": status}).encode()
+    req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json", "User-Agent": "OpsPulse/1.0"}, method="POST")
     try:
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            print(f"[WEBHOOK] Sent ({resp.status})")
+        with urllib.request.urlopen(req, timeout=5) as r:
+            print(f"[WEBHOOK] {status} sent ({r.status})")
     except Exception as e:
         print(f"[WEBHOOK ERROR] {e}")
 
-def init_db():
-    os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
-    with sqlite3.connect(DB_PATH) as conn:
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS monitors (
-                id TEXT PRIMARY KEY,
-                name TEXT NOT NULL,
-                interval_seconds INTEGER NOT NULL,
-                grace_seconds INTEGER NOT NULL DEFAULT 60,
-                last_ping TEXT,
-                status TEXT NOT NULL DEFAULT 'NEW'
-            )
-        """)
-        conn.commit()
+def check_dead_monitors():
+    while True:
+        time.sleep(10)
+        now = datetime.now(timezone.utc)
+        with sqlite3.connect(DB_FILE) as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute("SELECT * FROM monitors WHERE status != 'NEW'").fetchall()
+            for row in rows:
+                if not row["last_ping"]:
+                    continue
+                last = datetime.fromisoformat(row["last_ping"])
+                if (now - last).total_seconds() > (row["interval_seconds"] + row["grace_seconds"]):
+                    if row["status"] != "DOWN":
+                        conn.execute("UPDATE monitors SET status = 'DOWN' WHERE id = ?", (row["id"],))
+                        print(f"[ALERT] DOWN: {row['name']} ({row['id']})")
+                        send_webhook(row["webhook_url"], row["name"], row["id"], "DOWN")
 
-@app.route("/", methods=["GET"])
+@app.route("/")
 def dashboard():
-    with sqlite3.connect(DB_PATH) as conn:
+    with sqlite3.connect(DB_FILE) as conn:
         conn.row_factory = sqlite3.Row
         rows = conn.execute("SELECT * FROM monitors").fetchall()
-    return render_template_string(DASHBOARD_HTML, monitors=rows)
+    return render_template_string(HTML, monitors=[dict(r) for r in rows])
 
-@app.route("/health", methods=["GET"])
-def health():
-    return jsonify({"status": "ok"}), 200
+@app.route("/create-ui", methods=["POST"])
+def create_ui():
+    name = request.form.get("name", "").strip()
+    if name:
+        with sqlite3.connect(DB_FILE) as conn:
+            conn.execute("INSERT INTO monitors (id, name, interval_seconds, grace_seconds, last_ping, status, webhook_url) VALUES (?, ?, ?, ?, NULL, 'NEW', ?)",
+                (str(uuid.uuid4())[:8], name, int(request.form.get("interval") or 300), int(request.form.get("grace") or 60), request.form.get("webhook_url", "").strip() or None))
+    return redirect("/")
 
-@app.route("/create/<name>", methods=["POST", "GET"])
+@app.route("/delete/<job_id>")
+def delete_monitor(job_id):
+    with sqlite3.connect(DB_FILE) as conn:
+        conn.execute("DELETE FROM monitors WHERE id = ?", (job_id,))
+    return redirect("/")
+
+@app.route("/create/<name>", methods=["GET", "POST"])
 def create_monitor(name):
     job_id = str(uuid.uuid4())[:8]
-    interval = int(request.args.get("interval", 300))
-    grace = int(request.args.get("grace", 60))
-
-    with sqlite3.connect(DB_PATH) as conn:
-        conn.execute(
-            "INSERT INTO monitors (id, name, interval_seconds, grace_seconds) VALUES (?, ?, ?, ?)",
-            (job_id, name, interval, grace)
-        )
-        conn.commit()
-
-    return jsonify({
-        "id": job_id,
-        "name": name,
-        "ping_url": f"/ping/{job_id}",
-        "interval_seconds": interval,
-        "grace_seconds": grace
-    }), 201
+    with sqlite3.connect(DB_FILE) as conn:
+        conn.execute("INSERT INTO monitors (id, name, interval_seconds, grace_seconds, last_ping, status, webhook_url) VALUES (?, ?, 300, 60, NULL, 'NEW', ?)",
+            (job_id, name, request.args.get("webhook_url")))
+    return jsonify({"id": job_id, "name": name, "ping_url": f"/ping/{job_id}"}), 201
 
 @app.route("/ping/<job_id>", methods=["GET", "POST"])
 def ping_monitor(job_id):
     now = datetime.now(timezone.utc).isoformat()
-    with sqlite3.connect(DB_PATH) as conn:
+    with sqlite3.connect(DB_FILE) as conn:
         conn.row_factory = sqlite3.Row
-        row = conn.execute("SELECT name, status FROM monitors WHERE id = ?", (job_id,)).fetchone()
+        row = conn.execute("SELECT name, status, webhook_url FROM monitors WHERE id = ?", (job_id,)).fetchone()
         if not row:
             return jsonify({"error": "Monitor not found"}), 404
-        old_status = row["status"]
-        conn.execute(
-            "UPDATE monitors SET last_ping = ?, status = 'UP' WHERE id = ?",
-            (now, job_id)
-        )
-        conn.commit()
+        was_down = row["status"] == "DOWN"
+        conn.execute("UPDATE monitors SET last_ping = ?, status = 'UP' WHERE id = ?", (now, job_id))
+    if was_down:
+        print(f"[RECOVERY] UP: {row['name']} ({job_id})")
+        send_webhook(row["webhook_url"], row["name"], job_id, "UP")
+    return jsonify({"id": job_id, "status": "UP", "last_ping": now})
 
-    if old_status == "DOWN":
-        send_alert(f"[RECOVERY] Monitor '{row['name']}' ({job_id}) is back UP!")
-
-    return jsonify({"id": job_id, "status": "UP", "last_ping": now}), 200
-
-@app.route("/monitors", methods=["GET"])
+@app.route("/monitors")
 def list_monitors():
-    with sqlite3.connect(DB_PATH) as conn:
+    with sqlite3.connect(DB_FILE) as conn:
         conn.row_factory = sqlite3.Row
         rows = conn.execute("SELECT * FROM monitors").fetchall()
-    return jsonify([dict(r) for r in rows]), 200
+    return jsonify([dict(r) for r in rows])
 
-@app.route("/monitors/<job_id>", methods=["DELETE"])
-def delete_monitor(job_id):
-    with sqlite3.connect(DB_PATH) as conn:
-        cur = conn.execute("DELETE FROM monitors WHERE id = ?", (job_id,))
-        conn.commit()
-        if cur.rowcount == 0:
-            return jsonify({"error": "Monitor not found"}), 404
-    return jsonify({"deleted": job_id}), 200
+@app.route("/health")
+def health():
+    return jsonify({"status": "ok"}), 200
 
-def check_dead_monitors():
-    while True:
-        now = datetime.now(timezone.utc)
-        with sqlite3.connect(DB_PATH) as conn:
-            conn.row_factory = sqlite3.Row
-            rows = conn.execute("SELECT * FROM monitors WHERE status = 'UP'").fetchall()
-            for r in rows:
-                if not r["last_ping"]:
-                    continue
-                last = datetime.fromisoformat(r["last_ping"])
-                if last.tzinfo is None:
-                    last = last.replace(tzinfo=timezone.utc)
-                deadline = last + timedelta(seconds=r["interval_seconds"] + r["grace_seconds"])
-                if now > deadline:
-                    conn.execute("UPDATE monitors SET status = 'DOWN' WHERE id = ?", (r["id"],))
-                    send_alert(f"[ALERT] Monitor '{r['name']}' ({r['id']}) is DOWN! Last ping: {r['last_ping']}")
-            conn.commit()
-        time.sleep(10)
-
-def start_background_services():
-    init_db()
-    checker = threading.Thread(target=check_dead_monitors, daemon=True)
-    checker.start()
-
-start_background_services()
+init_db()
+threading.Thread(target=check_dead_monitors, daemon=True).start()
 
 if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=5000)
+    app.run(host="0.0.0.0", port=5000, debug=False)
