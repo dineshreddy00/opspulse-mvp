@@ -37,6 +37,13 @@ setInterval(() => {
   if (document.activeElement.tagName === 'INPUT') return;
   if (t <= 0) location.reload();
 }, 1000);
+
+function toggleEdit(id) {
+  const row = document.getElementById('edit-' + id);
+  if (!row) return;
+  row.style.display = (row.style.display === 'none' || row.style.display === '') ? 'table-row' : 'none';
+}
+
 </script>
 <form method="post" action="/create-ui">
 <input type="text" name="name" placeholder="Monitor name" required>
@@ -49,8 +56,20 @@ setInterval(() => {
 <td><span class="badge {{ m.status }}">{{ m.status }}</span></td>
 <td class="muted">{{ m.interval_seconds }}s / {{ m.grace_seconds }}s</td>
 <td class="muted">{{ m.last_ping or "Never" }}</td>
-<td><a class="ping" href="/ping/{{ m.id }}">Ping Now</a> <a href="/test-webhook/{{ m.id }}">Test Webhook</a>
-<a href="/delete/{{ m.id }}" onclick="return confirm('Delete {{ m.name }}?')"><button class="del" type="button">Delete</button></a></td></tr>{% endfor %}
+<td><a class="ping" href="/ping/{{ m.id }}">Ping Now</a> <a href="/test-webhook/{{ m.id }}">Test Webhook</a> <button type="button" onclick="toggleEdit('{{ m.id }}')">Edit</button>
+<a href="/delete/{{ m.id }}" onclick="return confirm('Delete {{ m.name }}?')"><button class="del" type="button">Delete</button></a></td></tr>
+<tr id="edit-{{ m.id }}" style="display:none; background:#1e1e1e;">
+  <td colspan="6">
+    <form method="POST" action="/edit/{{ m.id }}" style="display:flex; gap:8px; align-items:center; flex-wrap:wrap; padding:6px 0;">
+      <label>Int(s): <input type="number" name="interval_seconds" value="{{ m.interval_seconds }}" style="width:70px;"></label>
+      <label>Grace(s): <input type="number" name="grace_seconds" value="{{ m.grace_seconds }}" style="width:70px;"></label>
+      <label>Webhook: <input type="text" name="webhook_url" value="{{ m.webhook_url or '' }}" placeholder="https://..." style="width:280px;"></label>
+      <button type="submit">Save</button>
+      <button type="button" onclick="toggleEdit('{{ m.id }}')">Cancel</button>
+    </form>
+  </td>
+</tr>
+{% endfor %}
 </tbody></table></div></body></html>"""
 
 def init_db():
