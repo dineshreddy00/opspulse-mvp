@@ -1,3 +1,4 @@
+import secrets
 import json
 import sqlite3
 import threading
@@ -81,6 +82,17 @@ def init_db():
         cols = [r[1] for r in conn.execute("PRAGMA table_info(monitors)").fetchall()]
         if "webhook_url" not in cols:
             conn.execute("ALTER TABLE monitors ADD COLUMN webhook_url TEXT")
+        if "tenant_id" not in cols:
+            conn.execute("ALTER TABLE monitors ADD COLUMN tenant_id TEXT DEFAULT 'default'")
+        conn.execute("""CREATE TABLE IF NOT EXISTS tenants (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            api_key TEXT UNIQUE NOT NULL
+        )""")
+        if not conn.execute("SELECT 1 FROM tenants WHERE id = 'default'").fetchone():
+            default_key = "op_" + secrets.token_hex(16)
+            conn.execute("INSERT INTO tenants (id, name, api_key) VALUES ('default', 'Default Tenant', ?)", (default_key,))
+            print(f"[INIT] Default tenant API key: {default_key}", flush=True)
 
 def send_webhook(url, name, mid, status):
     if not url:
@@ -167,11 +179,14 @@ def delete_monitor(job_id):
 
 @app.route("/create/<name>", methods=["GET", "POST"])
 def create_monitor(name):
+    tenant_id = get_tenant_id()
+    if not tenant_id:
+        return jsonify({"error": "Missing or invalid X-API-Key"}), 401
     job_id = str(uuid.uuid4())[:8]
     with sqlite3.connect(DB_FILE) as conn:
-        conn.execute("INSERT INTO monitors (id, name, interval_seconds, grace_seconds, last_ping, status, webhook_url) VALUES (?, ?, 300, 60, NULL, 'NEW', ?)",
-            (job_id, name, request.args.get("webhook_url")))
-    return jsonify({"id": job_id, "name": name, "ping_url": f"/ping/{job_id}"}), 201
+        conn.execute("INSERT INTO monitors (id, name, interval_seconds, grace_seconds, last_ping, status, webhook_url, tenant_id) VALUES (?, ?, 300, 60, NULL, 'NEW', ?, ?)",
+            (job_id, name, request.args.get("webhook_url"), tenant_id))
+    return jsonify({"id": job_id, "name": name, "tenant_id": tenant_id, "ping_url": f"/ping/{job_id}"}), 201
 
 @app.route("/ping/<job_id>", methods=["GET", "POST"])
 def ping_monitor(job_id):
@@ -190,10 +205,32 @@ def ping_monitor(job_id):
 
 @app.route("/monitors")
 def list_monitors():
+    tenant_id = get_tenant_id()
+    if not tenant_id:
+        return jsonify({"error": "Missing or invalid X-API-Key"}), 401
     with sqlite3.connect(DB_FILE) as conn:
         conn.row_factory = sqlite3.Row
-        rows = conn.execute("SELECT * FROM monitors").fetchall()
+        rows = conn.execute("SELECT * FROM monitors WHERE tenant_id = ?", (tenant_id,)).fetchall()
     return jsonify([dict(r) for r in rows])
+
+
+def get_tenant_id():
+    api_key = request.headers.get("X-API-Key")
+    if not api_key:
+        return None
+    with sqlite3.connect(DB_FILE) as conn:
+        row = conn.execute("SELECT id FROM tenants WHERE api_key = ?", (api_key,)).fetchone()
+    return row[0] if row else None
+
+@app.route("/tenants", methods=["POST"])
+def create_tenant():
+    data = request.get_json(silent=True) or {}
+    name = data.get("name", "tenant")
+    tid = str(uuid.uuid4())[:8]
+    api_key = "op_" + secrets.token_hex(16)
+    with sqlite3.connect(DB_FILE) as conn:
+        conn.execute("INSERT INTO tenants (id, name, api_key) VALUES (?, ?, ?)", (tid, name, api_key))
+    return jsonify({"tenant_id": tid, "name": name, "api_key": api_key}), 201
 
 @app.route("/health")
 def health():
