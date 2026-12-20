@@ -27,7 +27,7 @@ th{background:#0f172a;font-size:.8rem;text-transform:uppercase;color:#94a3b8}
 .badge{padding:.2rem .6rem;border-radius:999px;font-size:.75rem;font-weight:700}
 .UP{background:#065f46;color:#6ee7b7}.DOWN{background:#7f1d1d;color:#fca5a5}.NEW{background:#1e3a8a;color:#93c5fd}
 a.ping{color:#38bdf8;text-decoration:none;font-weight:600}.muted{color:#94a3b8;font-size:.85rem}
-</style></head><body><div class="container"><h1>OpsPulse</h1>
+</style></head><body><div class="container"><h1>OpsPulse <a href="/logout" style="font-size:14px;margin-left:12px;color:#888;">Switch Tenant / Logout</a></h1>
 <p class="muted">Last updated: <span id="lu">--:--:--</span> | Next refresh in <span id="cd">10</span>s</p>
 <script>
 document.getElementById("lu").textContent = new Date().toLocaleTimeString();
@@ -122,6 +122,13 @@ def check_dead_monitors():
                         conn.execute("UPDATE monitors SET status = 'DOWN' WHERE id = ?", (row["id"],))
                         print(f"[ALERT] DOWN: {row['name']} ({row['id']})")
                         send_webhook(row["webhook_url"], row["name"], row["id"], "DOWN")
+
+
+@app.route("/logout")
+def logout():
+    resp = redirect("/")
+    resp.delete_cookie("api_key")
+    return resp
 
 @app.route("/")
 def dashboard():
