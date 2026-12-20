@@ -1,3 +1,5 @@
+![OpsPulse CI](https://github.com/dineshreddy00/opspulse-mvp/actions/workflows/ci.yml/badge.svg)
+
 # OpsPulse
 
 A lightweight, self-hosted **Dead Man's Switch** monitoring tool for cron jobs, backups, and background workers. Built with Python, Flask, SQLite, Gunicorn, and Docker Compose.
