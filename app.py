@@ -125,26 +125,60 @@ def check_dead_monitors():
 
 @app.route("/")
 def dashboard():
+    api_key = request.args.get("api_key") or request.headers.get("X-API-Key") or request.cookies.get("api_key")
+    tenant_id = None
+    if api_key:
+        with sqlite3.connect(DB_FILE) as conn:
+            row = conn.execute("SELECT id FROM tenants WHERE api_key = ?", (api_key,)).fetchone()
+            if row:
+                tenant_id = row[0]
+    if not tenant_id:
+        return (
+            "<h2>OpsPulse Dashboard</h2>"
+            "<p>Please pass a valid <code>?api_key=YOUR_KEY</code> in the URL to view your tenant's monitors.</p>",
+            401,
+        )
     with sqlite3.connect(DB_FILE) as conn:
         conn.row_factory = sqlite3.Row
-        rows = conn.execute("SELECT * FROM monitors").fetchall()
-    return render_template_string(HTML, monitors=[dict(r) for r in rows])
+        rows = conn.execute("SELECT * FROM monitors WHERE tenant_id = ?", (tenant_id,)).fetchall()
+    resp = app.make_response(render_template_string(HTML, monitors=[dict(r) for r in rows]))
+    if request.args.get("api_key"):
+        resp.set_cookie("api_key", api_key, httponly=True, samesite="Lax")
+    return resp
 
 @app.route("/create-ui", methods=["POST"])
 def create_ui():
+    api_key = request.form.get("api_key") or request.headers.get("X-API-Key") or request.cookies.get("api_key")
+    tenant_id = None
+    if api_key:
+        with sqlite3.connect(DB_FILE) as conn:
+            row = conn.execute("SELECT id FROM tenants WHERE api_key = ?", (api_key,)).fetchone()
+            if row:
+                tenant_id = row[0]
+    if not tenant_id:
+        return jsonify({"error": "Missing or invalid X-API-Key"}), 401
     name = request.form.get("name", "").strip()
     if name:
         with sqlite3.connect(DB_FILE) as conn:
-            conn.execute("INSERT INTO monitors (id, name, interval_seconds, grace_seconds, last_ping, status, webhook_url) VALUES (?, ?, ?, ?, NULL, 'NEW', ?)",
-                (str(uuid.uuid4())[:8], name, int(request.form.get("interval") or 300), int(request.form.get("grace") or 60), request.form.get("webhook_url", "").strip() or None))
+            conn.execute(
+                "INSERT INTO monitors (id, name, interval_seconds, grace_seconds, last_ping, status, webhook_url, tenant_id) VALUES (?, ?, ?, ?, NULL, 'NEW', ?, ?)",
+                (str(uuid.uuid4())[:8], name, int(request.form.get("interval") or 300), int(request.form.get("grace") or 60), request.form.get("webhook_url", "").strip() or None, tenant_id)
+            )
     return redirect("/")
+
 
 
 @app.route("/test-webhook/<job_id>", methods=["GET", "POST"])
 def test_webhook(job_id):
+    tenant_id = get_tenant_id()
+    if not tenant_id:
+        return jsonify({"error": "Missing or invalid X-API-Key"}), 401
     with sqlite3.connect(DB_FILE) as conn:
         conn.row_factory = sqlite3.Row
-        row = conn.execute("SELECT name, webhook_url FROM monitors WHERE id = ?", (job_id,)).fetchone()
+        row = conn.execute(
+            "SELECT name, webhook_url FROM monitors WHERE id = ? AND tenant_id = ?",
+            (job_id, tenant_id)
+        ).fetchone()
     if not row:
         return jsonify({"error": "Monitor not found"}), 404
     if not row["webhook_url"]:
@@ -154,28 +188,45 @@ def test_webhook(job_id):
 
 @app.route("/edit/<job_id>", methods=["POST"])
 def edit_monitor(job_id):
+    tenant_id = get_tenant_id()
+    if not tenant_id:
+        return jsonify({"error": "Missing or invalid X-API-Key"}), 401
     data = request.get_json(silent=True) or request.form
     with sqlite3.connect(DB_FILE) as conn:
         conn.row_factory = sqlite3.Row
-        row = conn.execute("SELECT * FROM monitors WHERE id = ?", (job_id,)).fetchone()
+        row = conn.execute(
+            "SELECT * FROM monitors WHERE id = ? AND tenant_id = ?",
+            (job_id, tenant_id)
+        ).fetchone()
         if not row:
             return jsonify({"error": "Monitor not found"}), 404
         interval = int(data.get("interval_seconds", data.get("interval", row["interval_seconds"])))
         grace = int(data.get("grace_seconds", data.get("grace", row["grace_seconds"])))
         webhook_url = data.get("webhook_url", row["webhook_url"]) or None
         conn.execute(
-            "UPDATE monitors SET interval_seconds = ?, grace_seconds = ?, webhook_url = ? WHERE id = ?",
-            (interval, grace, webhook_url, job_id)
+            "UPDATE monitors SET interval_seconds = ?, grace_seconds = ?, webhook_url = ? WHERE id = ? AND tenant_id = ?",
+            (interval, grace, webhook_url, job_id, tenant_id)
         )
     if request.is_json:
         return jsonify({"id": job_id, "interval_seconds": interval, "grace_seconds": grace, "webhook_url": webhook_url})
     return redirect("/")
 
-@app.route("/delete/<job_id>")
+@app.route("/delete/<job_id>", methods=["GET", "POST", "DELETE"])
 def delete_monitor(job_id):
+    tenant_id = get_tenant_id()
+    if not tenant_id:
+        return jsonify({"error": "Missing or invalid X-API-Key"}), 401
     with sqlite3.connect(DB_FILE) as conn:
-        conn.execute("DELETE FROM monitors WHERE id = ?", (job_id,))
+        cur = conn.execute(
+            "DELETE FROM monitors WHERE id = ? AND tenant_id = ?",
+            (job_id, tenant_id)
+        )
+        if cur.rowcount == 0:
+            return jsonify({"error": "Monitor not found"}), 404
+    if request.is_json or request.method == "DELETE":
+        return jsonify({"id": job_id, "status": "deleted"})
     return redirect("/")
+
 
 @app.route("/create/<name>", methods=["GET", "POST"])
 def create_monitor(name):
@@ -215,7 +266,7 @@ def list_monitors():
 
 
 def get_tenant_id():
-    api_key = request.headers.get("X-API-Key")
+    api_key = request.headers.get("X-API-Key") or request.cookies.get("api_key") or request.args.get("api_key")
     if not api_key:
         return None
     with sqlite3.connect(DB_FILE) as conn:
