@@ -1,3 +1,38 @@
+import os
+
+import smtplib
+from email.message import EmailMessage
+
+def send_email_alert(to_email, subject, body):
+    host = os.getenv("SMTP_HOST")
+    port = int(os.getenv("SMTP_PORT", "587"))
+    user = os.getenv("SMTP_USER")
+    password = os.getenv("SMTP_PASS")
+    sender = os.getenv("SMTP_FROM", user)
+
+    if not all([host, user, password, to_email]):
+        return False, "SMTP not configured"
+
+    msg = EmailMessage()
+    msg["Subject"] = subject
+    msg["From"] = sender
+    msg["To"] = to_email
+    msg.set_content(body)
+
+    try:
+        if port == 465:
+            with smtplib.SMTP_SSL(host, port, timeout=10) as server:
+                server.login(user, password)
+                server.send_message(msg)
+        else:
+            with smtplib.SMTP(host, port, timeout=10) as server:
+                server.starttls()
+                server.login(user, password)
+                server.send_message(msg)
+        return True, "sent"
+    except Exception as e:
+        return False, str(e)
+
 import secrets
 import json
 import sqlite3

@@ -33,3 +33,20 @@ Multi-tenant cron-job and backup uptime monitoring ("Dead Man's Switch") built w
     python3 test_isolation.py
 
 Every push to `main` automatically builds the container, seeds isolated test tenants, and runs `test_isolation.py` via GitHub Actions (`.github/workflows/ci.yml`).
+
+## Optional SMTP Email Alerts (v1.1)
+
+OpsPulse includes a zero-dependency `send_email_alert()` helper in `app.py` powered by Python's built-in `smtplib`. It supports both STARTTLS (port `587`) and SSL (port `465`) and stays safely disabled when SMTP environment variables are not set.
+
+To enable email alerts locally, create a git-ignored `.env` file:
+
+    SMTP_HOST=smtp.gmail.com
+    SMTP_PORT=465
+    SMTP_USER=your-email@gmail.com
+    SMTP_PASS=your-16-char-app-password
+    SMTP_FROM=your-email@gmail.com
+    ALERT_EMAIL=recipient@example.com
+
+Then recreate the container:
+
+    docker compose up -d

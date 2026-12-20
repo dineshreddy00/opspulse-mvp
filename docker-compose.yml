@@ -1,6 +1,9 @@
 services:
   opspulse:
     build: .
+    env_file:
+      - path: .env
+        required: false
     container_name: opspulse-app
     ports:
       - "5000:5000"
