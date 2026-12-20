@@ -4,8 +4,8 @@ import urllib.error
 import urllib.request
 
 BASE_URL = os.getenv("OPSPULSE_URL", "http://localhost:5000")
-ACME_KEY = os.getenv("ACME_API_KEY", "op_fb0345f22decfcb4a19dec2d86374258")
-DEFAULT_MONITOR_ID = os.getenv("DEFAULT_MONITOR_ID", "bae2888e")
+ACME_KEY = os.environ["ACME_API_KEY"]
+DEFAULT_MONITOR_ID = os.environ["DEFAULT_MONITOR_ID"]
 
 
 def req(path, method="GET", headers=None, payload=None):
