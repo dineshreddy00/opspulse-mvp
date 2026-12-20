@@ -2,30 +2,34 @@
 
 # OpsPulse
 
-A lightweight, self-hosted **Dead Man's Switch** monitoring tool for cron jobs, backups, and background workers. Built with Python, Flask, SQLite, Gunicorn, and Docker Compose.
+Multi-tenant cron-job and backup uptime monitoring ("Dead Man's Switch") built with **Python, Flask, Gunicorn, SQLite, and Docker Compose**.
 
-## Features
-- **Zero-trust heartbeat monitoring:** Expects periodic `GET`/`POST` pings; marks jobs `DOWN` if missed past `interval + grace`.
-- **Automated webhook alerting:** Sends JSON `POST` alerts on both `DOWN` and `RECOVERY` state changes using Python's built-in `urllib` (compatible with Discord, Slack, n8n, and generic webhooks).
-- **Web dashboard:** Dark-mode dashboard auto-refreshing every 10 seconds to add, ping, or delete monitors.
-- **Persistent storage:** SQLite database mounted via Docker volumes (`./data:/app/data`).
-- **Production WSGI server:** Runs under Gunicorn (`-w 1 --threads 4`).
+## Security & Multi-Tenant Architecture
+- **Strict Tenant Isolation:** Every monitor is bound to a `tenant_id` linked to a unique `api_key` (`op_...`) in the `tenants` table.
+- **API Authentication:** All API routes (`/monitors`, `/create`, `/edit`, `/delete`, `/test-webhook`) require a valid `X-API-Key` header (returning `401` on missing/invalid keys and `404` on cross-tenant resource access).
+- **Dashboard Access Control:** The web UI (`/`, `/create-ui`) validates tenant keys via `?api_key=...`, `X-API-Key`, or an `HttpOnly`, `SameSite=Lax` cookie, with a `/logout` route to clear sessions safely.
+- **No Hardcoded Secrets in CI:** The automated isolation suite (`test_isolation.py`) uses environment variables only—no tenant keys are committed to version control.
+- **Webhook-First Alerting:** Supports standard JSON webhook alerts (Slack, Discord, custom endpoints) to avoid storing SMTP passwords or third-party messaging tokens.
 
-## Quick Start (Docker Compose)
+## Quickstart (Docker Compose)
 
-1. Export your webhook URL (optional):
-   `export WEBHOOK_URL="https://webhook.site/your-webhook-id"`
-2. Build and start:
-   `docker compose up --build -d`
-3. Open `http://localhost:5000`.
+    mkdir -p data
+    docker compose up -d --build
+    docker logs opspulse-app | grep "\[INIT\]"
 
-## API Endpoints
-- `GET /` — Web dashboard
-- `GET /health` — Health check
-- `POST /create/<name>?interval=60&grace=15` — Create a monitor
-- `GET|POST /ping/<job_id>` — Send a heartbeat ping
-- `GET /monitors` — List all monitors (JSON)
-- `DELETE /monitors/<job_id>` — Delete a monitor
+## API Usage
 
-## Updating and Testing Monitors
-Use the dashboard Edit / Test Webhook buttons, or call POST /edit/<job_id> and GET /test-webhook/<job_id>.
+    curl -H "X-API-Key: YOUR_API_KEY" http://localhost:5000/monitors
+    curl -X POST -H "X-API-Key: YOUR_API_KEY" http://localhost:5000/create/nightly-backup
+    curl http://localhost:5000/ping/MONITOR_ID
+    curl -X POST -H "X-API-Key: YOUR_API_KEY" -H "Content-Type: application/json" -d '{"interval_seconds": 300}' http://localhost:5000/edit/MONITOR_ID
+    curl -X DELETE -H "X-API-Key: YOUR_API_KEY" http://localhost:5000/delete/MONITOR_ID
+
+## Running the Isolation Security Tests
+
+    OPSPULSE_URL=http://localhost:5000 \
+    ACME_API_KEY=your_secondary_tenant_key \
+    DEFAULT_MONITOR_ID=your_primary_monitor_id \
+    python3 test_isolation.py
+
+Every push to `main` automatically builds the container, seeds isolated test tenants, and runs `test_isolation.py` via GitHub Actions (`.github/workflows/ci.yml`).
