@@ -157,6 +157,13 @@ def check_dead_monitors():
                         conn.execute("UPDATE monitors SET status = 'DOWN' WHERE id = ?", (row["id"],))
                         print(f"[ALERT] DOWN: {row['name']} ({row['id']})")
                         send_webhook(row["webhook_url"], row["name"], row["id"], "DOWN")
+                        alert_email = os.getenv("ALERT_EMAIL")
+                        if alert_email:
+                            send_email_alert(
+                                alert_email,
+                                f"[OpsPulse] DOWN: {row['name']}",
+                                f"Monitor '{row['name']}' (ID: {row['id']}) missed its heartbeat and is now DOWN."
+                            )
 
 
 @app.route("/logout")
@@ -294,6 +301,13 @@ def ping_monitor(job_id):
     if was_down:
         print(f"[RECOVERY] UP: {row['name']} ({job_id})")
         send_webhook(row["webhook_url"], row["name"], job_id, "UP")
+        alert_email = os.getenv("ALERT_EMAIL")
+        if alert_email:
+            send_email_alert(
+                alert_email,
+                f"[OpsPulse] RECOVERY: {row['name']}",
+                f"Monitor '{row['name']}' (ID: {job_id}) is back UP."
+            )
     return jsonify({"id": job_id, "status": "UP", "last_ping": now})
 
 @app.route("/monitors")
