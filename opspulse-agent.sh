@@ -8,6 +8,8 @@ BACKUP_FILE="${BACKUP_FILE:-}"              # e.g., /backups/db_latest.sql.gz
 PREV_SIZE_FILE="${PREV_SIZE_FILE:-/tmp/opspulse_last_backup_size}"
 DISK_THRESHOLD="${DISK_THRESHOLD:-85}"      # % usage trigger for auto-cleanup
 CONTAINERS="${CONTAINERS:-}"                # space-separated, e.g., "opspulse-app"
+SSL_DOMAINS="${SSL_DOMAINS:-}"              # space-separated, e.g., "example.com api.example.com"
+SSL_MIN_DAYS="${SSL_MIN_DAYS:-14}"          # warn/fail if cert expires in fewer than N days
 
 FAILED=0
 
@@ -67,7 +69,28 @@ if [ -n "${BACKUP_FILE}" ]; then
   fi
 fi
 
-# 4. Ping OpsPulse ONLY if all checks passed
+# 4. SSL Certificate Expiry Check (< SSL_MIN_DAYS = flag failure)
+if [ -n "${SSL_DOMAINS}" ] && command -v openssl >/dev/null 2>&1; then
+  NOW_EPOCH=$(date +%s)
+  for domain in ${SSL_DOMAINS}; do
+    EXPIRY_DATE=$(echo | openssl s_client -servername "${domain}" -connect "${domain}:443" 2>/dev/null       | openssl x509 -noout -enddate 2>/dev/null | cut -d= -f2 || true)
+    if [ -z "${EXPIRY_DATE}" ]; then
+      echo "[ERROR] Could not read SSL certificate for ${domain}"
+      FAILED=1
+    else
+      EXPIRY_EPOCH=$(date -d "${EXPIRY_DATE}" +%s)
+      DAYS_LEFT=$(( (EXPIRY_EPOCH - NOW_EPOCH) / 86400 ))
+      if [ "${DAYS_LEFT}" -lt "${SSL_MIN_DAYS}" ]; then
+        echo "[ERROR] SSL for ${domain} expires in ${DAYS_LEFT} days (threshold: ${SSL_MIN_DAYS})"
+        FAILED=1
+      else
+        echo "[OK] SSL valid for ${domain}: ${DAYS_LEFT} days remaining"
+      fi
+    fi
+  done
+fi
+
+# 5. Ping OpsPulse ONLY if all checks passed
 if [ "${FAILED}" -eq 0 ]; then
   SIZE_MB=$(( SIZE_BYTES / 1048576 ))
   curl -fsS "${OPSPULSE_URL}/ping/${JOB_ID}?size_mb=${SIZE_MB}&status=ok" >/dev/null
